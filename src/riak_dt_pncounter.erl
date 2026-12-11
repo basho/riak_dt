@@ -55,7 +55,7 @@
 
 -export_type([pncounter/0, pncounter_op/0]).
 
--opaque pncounter()  :: [{Actor::riak_dt:actor(), Inc::pos_integer(), Dec::pos_integer()}].
+-opaque pncounter()  :: [{Actor::riak_dt:actor(), Inc::non_neg_integer(), Dec::non_neg_integer()}].
 -type pncounter_op() :: riak_dt_gcounter:gcounter_op() | decrement_op().
 -type decrement_op() :: decrement | {decrement, pos_integer()}.
 -type pncounter_q()  :: positive | negative.
@@ -231,14 +231,20 @@ change_versions(?V1_VERS, ?V2_VERS, {P,N}) ->
     PNCnt2;
 change_versions(?V2_VERS, ?V1_VERS, PNCnt) when is_list(PNCnt) ->
     OldPN = {riak_dt_gcounter:new(), riak_dt_gcounter:new()},
-    {P, N} = lists:foldl(fun({Actor,Inc,Dec},{P1,N1}) ->
-                                 {ok, Inc2} = riak_dt_gcounter:update({increment,Inc},Actor,P1),
-                                 {ok, Dec2} = riak_dt_gcounter:update({increment,Dec},Actor,N1),
-                                 {Inc2, Dec2}
-                         end, OldPN, PNCnt),
-    {P, N}.
+    lists:foldl(fun({Actor, Inc, Dec}, {P1, N1}) ->
+                        {update_gcounter(Inc, Actor, P1),
+                         update_gcounter(Dec, Actor, N1)}
+                end, OldPN, PNCnt).
 
 % Priv
+-spec update_gcounter(non_neg_integer(), riak_dt:actor(), riak_dt_gcounter:gcounter()) ->
+                             riak_dt_gcounter:gcounter().
+update_gcounter(0, _Actor, GCnt) ->
+    GCnt;
+update_gcounter(Amt, Actor, GCnt) ->
+    {ok, GCnt2} = riak_dt_gcounter:update({increment, Amt}, Actor, GCnt),
+    GCnt2.
+
 -spec increment_by(pos_integer(), term(), pncounter()) -> pncounter().
 increment_by(Increment, Actor, PNCnt) ->
     case lists:keytake(Actor, 1, PNCnt) of
@@ -406,6 +412,18 @@ update_bin_test() ->
     {ok, OldPNBin} = to_binary(?V1_VERS, OldPNCnt),
     {ok, NewPNCnt} = from_binary(OldPNBin),
     ?assertEqual([{b,0,3},{a,1,0}], NewPNCnt).
+
+downgrade_to_v1_test() ->
+    PN0 = new(),
+    ?assertEqual({[], []}, to_version(?V1_VERS, PN0)),
+    {ok, PN1} = update({increment, 2}, a, PN0),
+    {ok, PN2} = update({decrement, 3}, b, PN1),
+    {ok, PN3} = update({increment, 5}, c, PN2),
+    {ok, PN4} = update({decrement, 4}, c, PN3),
+    ?assertEqual({[{a, 2}, {c, 5}], [{b, 3}, {c, 4}]}, to_version(?V1_VERS, PN4)),
+    {ok, V1Bin} = to_binary(?V1_VERS, PN4),
+    {ok, Decoded} = from_binary(V1Bin),
+    ?assert(equal(PN4, Decoded)).
 
 query_test() ->
     PN = new(),
